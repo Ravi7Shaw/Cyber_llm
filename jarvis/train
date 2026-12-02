@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Jarvis launcher. Creates .venv, installs requirements, checks the GPU, runs the core
+# tests, verifies that the HuggingFace datasets exist, then runs the whole pipeline.
+# It stops at the first failure and writes a log for each stage to logs/.
+#
+#   ./train                 full run: real data from HuggingFace, full-size training
+#   ./train --smoke         same pipeline on a small slice of real data, few steps
+#   ./train --check         only check the environment and the dataset names
+#   ./train --offline       end-to-end test on generated fixtures (no internet, CPU is fine)
+#
+# Options:
+#   --pretrain-steps=N   default 60000 (about 2B tokens at the default batch size)
+#   --sft-steps=N        default 800
+#   --cpu                allow running without a CUDA GPU (very slow, for testing only)
+set -euo pipefail
+cd "$(dirname "$0")"
+
+MODE=full
+PRETRAIN_STEPS=60000
+SFT_STEPS=800
+ALLOW_CPU=0
+for arg in "$@"; do
+  case "$arg" in
+    --smoke) MODE=smoke ;;
+    --check) MODE=check ;;
+    --offline) MODE=offline ;;
+    --cpu) ALLOW_CPU=1 ;;
+    --pretrain-steps=*) PRETRAIN_STEPS="${arg#*=}" ;;
+    --sft-steps=*) SFT_STEPS="${arg#*=}" ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    *) echo "unknown option: $arg (see ./train --help)" >&2; exit 2 ;;
+  esac
+done
+
+PY=".venv/bin/python"
+PIP=".venv/bin/pip"
+mkdir -p logs
+
+log()  { printf '\n==> %s\n' "$*"; }
+die()  { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+run()  { # run <log-name> <command...>: show output and save it to logs/<name>.log
+  local name="$1"; shift
+  echo "--- $name  (log: logs/$name.log)"
+  "$@" 2>&1 | tee "logs/$name.log"
+}
+
+# 1. Python
+log "Checking Python"
+command -v python3 >/dev/null || die "python3 not found. Install Python 3.10 or newer."
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' \
+  || die "Python 3.10+ is required. You have $(python3 --version)."
+echo "python3: $(python3 --version)"
+
+# 2. Disk space
+free_gb=$(( $(df -Pk . | awk 'NR==2{print $4}') / 1024 / 1024 ))
+echo "free disk: ${free_gb} GB"
+if [ "$MODE" != check ]; then
+  need_gb=15
+  if [ "$MODE" = smoke ] || [ "$MODE" = offline ]; then need_gb=3; fi
+  [ "$free_gb" -ge "$need_gb" ] || die "Need ${need_gb} GB free in this folder, only ${free_gb} GB available."
+fi
+
+# 3. Virtual environment and requirements
+log "Virtual environment (.venv)"
+if [ ! -x "$PY" ]; then
+  python3 -m venv .venv || die "Could not create .venv. On Debian/Ubuntu run: sudo apt install python3-venv"
+  echo "created .venv"
+fi
+"$PIP" install -q --upgrade pip
+
+if ! "$PY" -c "import torch" 2>/dev/null; then
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    echo "installing PyTorch with CUDA 12.4 support"
+    "$PIP" install -q torch --index-url https://download.pytorch.org/whl/cu124 \
+      || die "PyTorch CUDA install failed. Check your internet connection."
+  else
+    echo "no NVIDIA driver found: installing the default PyTorch build"
+  fi
+fi
+if [ ! -f .venv/.requirements_ok ] || [ requirements.txt -nt .venv/.requirements_ok ]; then
+  "$PIP" install -q -r requirements.txt || die "Installing requirements.txt failed. See the messages above."
+  touch .venv/.requirements_ok
+fi
+echo "requirements installed"
+
+# 4. GPU
+log "Checking the GPU"
+gpu_ok=0
+if "$PY" -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)"; then gpu_ok=1; fi
+if [ "$gpu_ok" = 1 ]; then
+  "$PY" -c "import torch; p=torch.cuda.get_device_properties(0); print(f'GPU: {p.name}, {p.total_memory/1e9:.1f} GB VRAM, compute {p.major}.{p.minor}')"
+else
+  if [ "$MODE" = full ] || [ "$MODE" = smoke ]; then
+    if [ "$ALLOW_CPU" = 0 ]; then
+      die "No CUDA GPU is visible to PyTorch. Install the NVIDIA driver, or run with --cpu (very slow)."
+    fi
+    echo "WARNING: running on CPU because --cpu was given. This will be very slow."
+  else
+    echo "no GPU (fine for --offline and --check)"
+  fi
+fi
+
+# 5. Core self-tests: stop before spending hours on a broken model
+log "Core self-tests (model math, causality, learning, chat masking, tool safety)"
+run core_tests "$PY" -m tests.test_core || die "Core self-tests failed. Fix them before training. See logs/core_tests.log"
+
+# 6. Datasets must exist on HuggingFace (not for --offline)
+if [ "$MODE" != offline ]; then
+  log "Checking that the HuggingFace datasets exist"
+  set +e
+  "$PY" -m data.check_datasets --fineweb_config sample-10BT 2>&1 | tee logs/check_datasets.log
+  rc=${PIPESTATUS[0]}
+  set -e
+  case "$rc" in
+    0) ;;
+    1) die "A dataset or required file is missing. Nothing was downloaded. See logs/check_datasets.log" ;;
+    3) die "Cannot reach huggingface.co. Nothing was downloaded. Check your network, proxy or firewall." ;;
+    *) die "Dataset check failed with exit code $rc" ;;
+  esac
+fi
+if [ "$MODE" = check ]; then
+  log "Check finished. Everything needed is present."
+  exit 0
+fi
+
+# 7. Data
+log "Stage 1/6: data"
+mkdir -p data/raw data/clean data/packed data/sft checkpoints
+case "$MODE" in
+  full)    run download "$PY" -m data.download --fineweb_docs 1000000 --tinystories --tinystories_docs 500000 ;;
+  smoke)   run download "$PY" -m data.download --fineweb_docs 20000 --tinystories --tinystories_docs 5000 ;;
+  offline) run fixtures "$PY" -m tests.make_fixture --out data/raw ;;
+esac
+run clean "$PY" -m data.clean
+run pack "$PY" -m data.pack
+
+# 8. Pretraining
+log "Stage 2/6: pretraining (next-token prediction)"
+case "$MODE" in
+  full)  run pretrain "$PY" train.py --mode pretrain --data data/packed --max_steps "$PRETRAIN_STEPS" ;;
+  smoke) run pretrain "$PY" train.py --mode pretrain --data data/packed --max_steps 300 \
+           --eval_every 100 --save_every 100 --warmup 50 ;;
+  offline) run pretrain "$PY" train.py --mode pretrain --data data/packed --seq_len 64 --micro_bs 2 \
+           --accum 2 --max_steps 4 --eval_every 2 --save_every 2 --warmup 1 --out checkpoints ;;
+esac
+
+# 9. Tool and chat data for SFT
+log "Stage 3/6: building the SFT mix (chats + tool calls + negatives)"
+if [ "$MODE" = offline ]; then
+  run sft_data "$PY" -m data.make_tool_data --oasst data/clean/oasst_sft.jsonl --out data/sft/sft_mix.jsonl --per_phrase 3
+else
+  run sft_data "$PY" -m data.make_tool_data --oasst data/clean/oasst_sft.jsonl --out data/sft/sft_mix.jsonl
+fi
+
+# 10. SFT
+log "Stage 4/6: supervised fine-tuning (loss on assistant tokens only)"
+case "$MODE" in
+  full)  run sft "$PY" train.py --mode sft --data data/sft/sft_mix.jsonl --init checkpoints/pretrain_last.pt \
+           --seq_len 1024 --micro_bs 2 --accum 32 --lr 1e-4 --warmup 50 --max_steps "$SFT_STEPS" ;;
+  smoke) run sft "$PY" train.py --mode sft --data data/sft/sft_mix.jsonl --init checkpoints/pretrain_last.pt \
+           --seq_len 1024 --micro_bs 2 --accum 32 --lr 1e-4 --warmup 20 --max_steps 200 ;;
+  offline) run sft "$PY" train.py --mode sft --data data/sft/sft_mix.jsonl --init checkpoints/pretrain_last.pt \
+           --seq_len 512 --micro_bs 2 --accum 2 --lr 1e-4 --warmup 1 --max_steps 3 ;;
+esac
+
+# 11. Evaluation
+log "Stage 5/6: tool-calling eval on held-out phrasings"
+if [ "$MODE" = offline ]; then
+  # offline data is a tiny toy: report the numbers, do not gate on them
+  run eval "$PY" -m eval_tools --ckpt checkpoints/sft_last.pt --max_new 4 || true
+else
+  # real runs must pass: at least 70% tool-call accuracy and no false tool calls
+  run eval "$PY" -m eval_tools --ckpt checkpoints/sft_last.pt --min_accuracy 0.7 \
+    || die "Tool-calling eval failed. The model is not reliable enough yet. See logs/eval.log"
+fi
+
+# 12. Smoke-test the agent (non-interactive: one question, then quit)
+log "Stage 6/6: agent smoke test"
+printf 'hey what does the recording say\nquit\n' | \
+  run agent "$PY" agent.py --ckpt checkpoints/sft_last.pt --max_new 16 || true
+
+log "Done."
+echo "checkpoints: checkpoints/pretrain_last.pt, checkpoints/sft_last.pt"
+echo "logs:        logs/"
+echo "talk to it:  .venv/bin/python agent.py --ckpt checkpoints/sft_last.pt"

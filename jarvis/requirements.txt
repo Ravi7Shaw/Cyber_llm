@@ -1,0 +1,5 @@
+torch>=2.4
+numpy>=1.26
+tokenizers>=0.19
+datasets>=2.19
+huggingface_hub>=0.23
