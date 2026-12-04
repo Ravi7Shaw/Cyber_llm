@@ -33,8 +33,8 @@ POSITIVE = [
 
 # Fake tool results and the confirmation the assistant gives after them
 RESULTS = {
-    "take_screenshot": ({"status": "ok", "path": "/tmp/jarvis/shot_0001.png"},
-                        "Done. I saved the screenshot to /tmp/jarvis/shot_0001.png."),
+    "take_screenshot": ({"status": "ok", "path": "/tmp/alfred/shot_0001.png"},
+                        "Done. I saved the screenshot to /tmp/alfred/shot_0001.png."),
     "start_recording": ({"status": "ok"}, "Recording has started."),
     "stop_recording": ({"status": "ok"}, "Recording stopped."),
 }
@@ -60,8 +60,8 @@ NEGATIVE = [
     ("i don't want a screenshot", "Understood, no screenshot."),
 ]
 
-PREFIXES = ["", "", "", "hey jarvis, ", "ok ", "please ", "hey, ", "jarvis, ", "can you ",
-            "i want you to ", "pls ", "ok so "]
+PREFIXES = ["", "", "", "hey alfred, ", "ok ", "please ", "hey, ", "alfred, ",
+            "pls ", "ok so "]
 SUFFIXES = ["", "", "", " please", " now", " thanks", " for me", " jarvis"]
 
 

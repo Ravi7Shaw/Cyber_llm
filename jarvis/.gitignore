@@ -12,3 +12,7 @@ data/sft/
 data/tokenizer.json
 logs/
 voices/
+
+# generated training data and local tool catalogues (rebuild on the machine that trains)
+data/sft/
+data/tools_src/

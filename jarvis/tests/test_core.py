@@ -124,7 +124,7 @@ def test_chat_label_masking():
     trained = [i for i, l in enumerate(labels) if l != -100]
     trained_text = tok.decode([ids[i] for i in trained], skip_special_tokens=False)
     check("system and user text are NOT trained on", "take a screenshot" not in trained_text
-          and "You are Jarvis" not in trained_text)
+          and "You are Alfred" not in trained_text)
     check("tool-call and final reply ARE trained on",
           "<|call|>" in trained_text and "Done." in trained_text, trained_text[:80])
     check("tool result is NOT trained on", "status" not in trained_text)
@@ -155,12 +155,12 @@ def test_sft_loader_drops_long_examples_not_truncates():
                                           {"role": "assistant", "content": "ok"}]}) + "\n")
         f.write(_json.dumps({"messages": [{"role": "user", "content": "word " * 2000},
                                           {"role": "assistant", "content": "done"}]}) + "\n")
-    d = SFTData(path, tok, seq_len=600)  # the system prompt alone is ~450 tokens with the test tokenizer
+    d = SFTData(path, tok, seq_len=1024)  # the system prompt alone is several hundred tokens with the test tokenizer
     check("SFT keeps only the example that fits", len(d.items) == 1, f"kept {len(d.items)}")
     ids, labels = d.items[0]
     check("kept example still has assistant tokens to learn from", any(l != -100 for l in labels))
     x, y = d.batch(2, torch.device("cpu"))
-    check("SFT batch has the right shape", tuple(x.shape) == (2, 600) and tuple(y.shape) == (2, 600))
+    check("SFT batch has the right shape", tuple(x.shape) == (2, 1024) and tuple(y.shape) == (2, 1024))
 
 
 def test_tinystories_splitter():

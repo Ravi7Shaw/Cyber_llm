@@ -1,0 +1,3 @@
+# Networks you are AUTHORISED to scan, one per line. Anything not listed is refused.
+# Leave this file empty until you have written permission to scan a network.
+# Example, only for a network you own: 192.168.1.0/24

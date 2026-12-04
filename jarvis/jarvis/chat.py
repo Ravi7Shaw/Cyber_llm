@@ -15,10 +15,14 @@ TOOL_SPECS = [
      "description": "Take a screenshot of the whole screen or only the active window."},
     {"name": "start_recording", "arguments": {}, "description": "Start recording the screen."},
     {"name": "stop_recording", "arguments": {}, "description": "Stop the current screen recording."},
+    {"name": "dig_lookup", "arguments": {"name": "hostname", "record_type": "A | AAAA | MX | NS | TXT | CNAME"},
+     "description": "Look up DNS records for a hostname."},
+    {"name": "nmap_scan", "arguments": {"target": "IPv4 address or range up to /24", "profile": "quick | services"},
+     "description": "Scan a target the user is authorised to scan, with a preset profile."},
 ]
 
 SYSTEM_PROMPT = (
-    "You are Jarvis, a helpful assistant on the user's computer. "
+    "You are Alfred, a polite assistant on the user's computer. "
     'If the user asks you to run one of the tools below, reply ONLY with <|call|>{"name": ..., "arguments": {...}}. '
     "If the user asks a question, makes a statement, or says not to do something, answer in plain English "
     "and do not call a tool.\nTools: " + json.dumps(TOOL_SPECS)

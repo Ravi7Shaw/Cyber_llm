@@ -144,22 +144,35 @@ case "$MODE" in
            --accum 2 --max_steps 4 --eval_every 2 --save_every 2 --warmup 1 --out checkpoints ;;
 esac
 
-# 9. Tool and chat data for SFT
-log "Stage 3/6: building the SFT mix (chats + tool calls + negatives)"
+# 9. SFT data: chats, tools, nmap explanations, refusals and the 1% test set
+log "Stage 3/6: building the SFT data (chats, tools, explanations, refusals) and the 1% test set"
+mkdir -p data/tools_src
 if [ "$MODE" = offline ]; then
-  run sft_data "$PY" -m data.make_tool_data --oasst data/clean/oasst_sft.jsonl --out data/sft/sft_mix.jsonl --per_phrase 3
+  run nmap_catalog "$PY" -m data.tools_catalog --nmap-help tests/fixtures/nmap_help_sample.txt --out data/tools_src/nmap_catalog.json
 else
-  run sft_data "$PY" -m data.make_tool_data --oasst data/clean/oasst_sft.jsonl --out data/sft/sft_mix.jsonl
+  if command -v nmap >/dev/null 2>&1; then
+    nmap -h > data/tools_src/nmap_help.txt 2>/dev/null || true
+    run nmap_catalog "$PY" -m data.tools_catalog --nmap-help data/tools_src/nmap_help.txt --out data/tools_src/nmap_catalog.json
+  else
+    echo "WARNING: nmap is not installed on this machine, so nmap flag explanations are skipped."
+    echo "         Install nmap and run ./train again to include them."
+    rm -f data/tools_src/nmap_catalog.json
+  fi
+fi
+if [ "$MODE" = offline ]; then
+  run sft_data "$PY" -m data.build_sft --oasst data/clean/oasst_sft.jsonl --nmap data/tools_src/nmap_catalog.json --out data/sft --per_group 3
+else
+  run sft_data "$PY" -m data.build_sft --oasst data/clean/oasst_sft.jsonl --nmap data/tools_src/nmap_catalog.json --out data/sft
 fi
 
 # 10. SFT
 log "Stage 4/6: supervised fine-tuning (loss on assistant tokens only)"
 case "$MODE" in
-  full)  run sft "$PY" train.py --mode sft --data data/sft/sft_mix.jsonl --init checkpoints/pretrain_last.pt \
+  full)  run sft "$PY" train.py --mode sft --data data/sft/train.jsonl --init checkpoints/pretrain_last.pt \
            --seq_len 1024 --micro_bs 2 --accum 32 --lr 1e-4 --warmup 50 --max_steps "$SFT_STEPS" ;;
-  smoke) run sft "$PY" train.py --mode sft --data data/sft/sft_mix.jsonl --init checkpoints/pretrain_last.pt \
+  smoke) run sft "$PY" train.py --mode sft --data data/sft/train.jsonl --init checkpoints/pretrain_last.pt \
            --seq_len 1024 --micro_bs 2 --accum 32 --lr 1e-4 --warmup 20 --max_steps 200 ;;
-  offline) run sft "$PY" train.py --mode sft --data data/sft/sft_mix.jsonl --init checkpoints/pretrain_last.pt \
+  offline) run sft "$PY" train.py --mode sft --data data/sft/train.jsonl --init checkpoints/pretrain_last.pt \
            --seq_len 512 --micro_bs 2 --accum 2 --lr 1e-4 --warmup 1 --max_steps 3 ;;
 esac
 
