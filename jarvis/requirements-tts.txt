@@ -1,0 +1,8 @@
+# CPU-only text to speech (no PyTorch, no GPU, no microphone needed)
+piper-tts>=1.9.0,<2
+huggingface_hub>=0.23
+numpy>=1.26
+sounddevice>=0.4.6
+faster-whisper>=1.2.0,<2
+# PyAV 19 removed an argument faster-whisper uses (metadata_errors). 16 and 17 work.
+av>=16,<18

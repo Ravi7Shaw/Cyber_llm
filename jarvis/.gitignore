@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# local-only artifacts: never commit trained weights, tokenizer, data or voice models
+checkpoints/
+data/raw/
+data/clean/
+data/packed/
+data/sft/
+data/tokenizer.json
+logs/
+voices/

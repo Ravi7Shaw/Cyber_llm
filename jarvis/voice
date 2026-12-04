@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Jarvis by voice: you speak, Whisper turns it into text, the Jarvis model answers, and the
+# Alfred-style voice (Piper) says the answer.
+#
+# Start here (a laptop with no GPU is fine):
+#   ./voice --setup               install everything for voice chat (once)
+#   ./voice                       talk to Jarvis: press Enter, speak, press Enter to stop
+#
+# Other commands:
+#   ./voice --type                type instead of speaking
+#   ./voice --setup-tts           small install: the voice only (no PyTorch, no model)
+#   ./voice --say Good evening, sir.           speak a sentence
+#   ./voice --save hello.wav Good evening      write a sentence to a WAV file
+#   ./voice --roundtrip "Good morning, sir."   text -> voice -> text, with a match score
+#   ./voice --echo                speak; the voice repeats what it heard
+#   ./voice --listen-file clip.wav             transcribe a recording
+#   ./voice --ckpt PATH           use a different trained model
+set -euo pipefail
+cd "$(dirname "$0")"
+
+PY=".venv/bin/python"
+PIP=".venv/bin/pip"
+CKPT="checkpoints/sft_last.pt"
+TOKENIZER="data/tokenizer.json"
+VOICE="voices/en_GB-alan-medium.onnx"
+
+die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+
+make_venv() {
+  if [ ! -x "$PY" ]; then
+    command -v python3 >/dev/null || die "python3 not found. Install Python 3.10 or newer."
+    python3 -m venv .venv || die "Could not create .venv. On Debian/Ubuntu: sudo apt install python3-venv"
+  fi
+  "$PIP" install -q --upgrade pip
+}
+
+need_tts() {
+  [ -x "$PY" ] || die "Run ./voice --setup-tts first."
+  [ -f "$VOICE" ] || die "The voice is not installed. Run ./voice --setup-tts"
+}
+
+need_full() {
+  [ -x "$PY" ] || die "Run ./voice --setup first."
+  "$PY" -c "import torch, faster_whisper, piper_tts" 2>/dev/null \
+    || die "The voice chat packages are missing. Run ./voice --setup"
+}
+
+setup_tts() {
+  make_venv
+  "$PIP" install -q -r requirements-tts.txt || die "Installing the voice packages failed. Check your internet connection."
+  "$PY" -m speech.download_voice || die "Voice download failed. Check your internet connection, then try again."
+  echo
+  echo "Voice ready. Try:  ./voice --save hello.wav Good evening, sir."
+}
+
+setup_full() {
+  make_venv
+  if ! "$PY" -c "import torch" 2>/dev/null; then
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      echo "NVIDIA GPU found: installing PyTorch with CUDA 12.4"
+      "$PIP" install -q torch --index-url https://download.pytorch.org/whl/cu124 \
+        || die "PyTorch install failed. Check your internet connection."
+    else
+      echo "No NVIDIA GPU found: installing the smaller CPU build of PyTorch"
+      "$PIP" install -q torch --index-url https://download.pytorch.org/whl/cpu \
+        || die "PyTorch install failed. Check your internet connection."
+    fi
+  fi
+  "$PIP" install -q -r requirements.txt || die "Installing requirements.txt failed."
+  "$PIP" install -q -r requirements-voice.txt || die "Installing the voice packages failed. Check your internet connection."
+  if ! "$PY" -c "import sounddevice" 2>/dev/null; then
+    echo "NOTE: the microphone needs PortAudio. Linux: sudo apt install libportaudio2"
+    echo "      Until then, use:  ./voice --type"
+  fi
+  "$PY" -m speech.download_voice || die "Voice download failed. See the message above."
+  echo
+  echo "Setup finished. The first voice chat also downloads the Whisper speech model (about 480 MB)."
+}
+
+case "${1:-}" in
+  --setup-tts)
+    setup_tts ;;
+  --setup)
+    setup_full ;;
+  --say)
+    shift
+    [ $# -gt 0 ] || die "Give some text, e.g. ./voice --say Good evening, sir."
+    need_tts
+    "$PY" -m speech.tts --voice "$VOICE" --say "$*" ;;
+  --save)
+    shift
+    [ $# -ge 2 ] || die "Usage: ./voice --save out.wav Some text to say"
+    out="$1"; shift
+    need_tts
+    "$PY" -m speech.tts --voice "$VOICE" --save "$out" --say "$*" ;;
+  --roundtrip)
+    shift
+    [ $# -gt 0 ] || die "Give a sentence, e.g. ./voice --roundtrip \"Good morning, sir.\""
+    need_tts
+    "$PY" -m speech.roundtrip --voice "$VOICE" --text "$*" --speak ;;
+  --echo)
+    need_tts
+    "$PY" -m speech.roundtrip --voice "$VOICE" --mic ;;
+  --listen-file)
+    shift
+    [ $# -gt 0 ] || die "Usage: ./voice --listen-file clip.wav"
+    [ -x "$PY" ] || die "Run ./voice --setup-tts first."
+    "$PY" -m speech.stt --file "$1" ;;
+  *)
+    need_full
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--ckpt" ]; then CKPT="$a"; fi
+      prev="$a"
+    done
+    [ -f "$VOICE" ] || die "The voice is not installed. Run ./voice --setup"
+    [ -f "$CKPT" ] || die "No trained model at $CKPT. Copy your sft_last.pt into checkpoints/, or pass --ckpt PATH."
+    [ -f "$TOKENIZER" ] || die "No tokenizer at $TOKENIZER. Copy the tokenizer.json from training into data/."
+    "$PY" -m speech.voice_chat --ckpt "$CKPT" --tokenizer "$TOKENIZER" --voice "$VOICE" "$@" ;;
+esac

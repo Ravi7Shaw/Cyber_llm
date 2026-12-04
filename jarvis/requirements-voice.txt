@@ -1,0 +1,8 @@
+# Verified against piper-tts 1.9.0 (uses the piper_tts package and PiperVoice.synthesize_wav)
+piper-tts>=1.9.0,<2
+# Verified against faster-whisper 1.2.1 (WhisperModel.transcribe with numpy audio)
+sounddevice>=0.4.6
+numpy>=1.26
+faster-whisper>=1.2.0,<2
+# PyAV 19 removed an argument faster-whisper uses (metadata_errors). 16 and 17 work.
+av>=16,<18
